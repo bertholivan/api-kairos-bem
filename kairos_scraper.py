@@ -31,7 +31,73 @@ def login_kairos(username, password):
     return None
 
 
-def get_notes(session):
+ANNEE_PAR_DEFAUT = "104"  # utilisée seulement si la liste des années ne peut pas être lue sur Kairos
+
+
+def get_annees_scolaires(session):
+    """Lit les années scolaires proposées dans le sélecteur de la page Notes du portail.
+
+    Renvoie par exemple : [{"id": "104", "libelle": "2025-2026", "selectionnee": True}, ...]
+    """
+    url = BASE_URL + "portailEtudiant/note"
+    headers = {
+        "User-Agent": "Mozilla/5.0",
+        "Referer": BASE_URL + "portailEtudiant"
+    }
+    response = session.get(url, headers=headers, timeout=30)
+    soup = BeautifulSoup(response.text, "html.parser")
+
+    annees = []
+    for select in soup.find_all("select"):
+        nom = " ".join(filter(None, [select.get("name"), select.get("id")])).lower()
+        if "annee" not in nom:
+            continue
+        for option in select.find_all("option"):
+            valeur = (option.get("value") or "").strip()
+            if not valeur.isdigit():
+                continue
+            annees.append({
+                "id": valeur,
+                "libelle": option.get_text(strip=True),
+                "selectionnee": option.has_attr("selected")
+            })
+        if annees:
+            break
+    return annees
+
+
+def _annee_de_rentree(texte):
+    """Premiere annee a 4 chiffres trouvee dans le texte : "2025-2026" -> 2025."""
+    match = re.search(r"(?:19|20)\d{2}", str(texte or ""))
+    return int(match.group()) if match else None
+
+
+def trouver_annee_scolaire(annees, filtre=None):
+    """Renvoie l'id Kairos de l'annee demandee, ou None si elle n'existe pas.
+
+    - Sans filtre : l'annee selectionnee par defaut sur Kairos, sinon la plus recente.
+    - Avec filtre : "2025-2026", "2025/2026" ou l'annee de rentree "2025".
+    """
+    if not annees:
+        return None if filtre else ANNEE_PAR_DEFAUT
+
+    if not filtre:
+        for annee in annees:
+            if annee["selectionnee"]:
+                return annee["id"]
+        return max(annees, key=lambda a: _annee_de_rentree(a["libelle"]) or 0)["id"]
+
+    filtre = str(filtre).strip()
+    rentree = _annee_de_rentree(filtre)
+    for annee in annees:
+        if annee["libelle"].lower() == filtre.lower():
+            return annee["id"]
+        if rentree is not None and _annee_de_rentree(annee["libelle"]) == rentree:
+            return annee["id"]
+    return None
+
+
+def get_notes(session, annee_scolaire_id=ANNEE_PAR_DEFAUT):
     url = BASE_URL + "portailEtudiant/ajaxGetNoteAnnee"
     headers = {
         "x-requested-with": "XMLHttpRequest",
@@ -41,7 +107,7 @@ def get_notes(session):
         "User-Agent": "Mozilla/5.0"
     }
     payload = {
-        "anneeScolaireId": "104"
+        "anneeScolaireId": str(annee_scolaire_id)
     }
     response = session.post(url, headers=headers, data=payload)
     return response.text
